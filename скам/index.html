@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Doodle Jump: Full Save System</title>
+    <style>
+        body { margin: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; height: 100vh; background: #050508; font-family: sans-serif; overflow: hidden; color: white; user-select: none; }
+        canvas { background: #0f0f1a; border: 4px solid #333; border-radius: 15px; display: block; max-height: 60vh; width: 360px; }
+        .ui { width: 360px; display: flex; justify-content: space-between; margin-bottom: 5px; font-size: 14px; }
+        .stat { background: #1a1a2a; padding: 5px 12px; border-radius: 10px; border: 1px solid #444; }
+        #victory-bar { width: 360px; height: 10px; background: #222; border-radius: 5px; margin-bottom: 10px; overflow: hidden; border: 1px solid #444; }
+        #progress { width: 0%; height: 100%; background: linear-gradient(90deg, #00d2ff, #ff00ff); transition: 0.3s; }
+        #mobile-controls { display: flex; width: 360px; justify-content: space-around; margin-top: 15px; }
+        .btn { width: 70px; height: 70px; background: #222; border: 2px solid #444; border-radius: 50%; color: #00d2ff; font-size: 24px; display: flex; justify-content: center; align-items: center; touch-action: none; }
+        .btn:active { background: #00d2ff; color: #000; }
+        #shop-trigger { margin-top: 10px; background: #ff9800; border: none; padding: 10px 30px; border-radius: 20px; color: white; font-weight: bold; cursor: pointer; }
+        #shop-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.95); z-index: 100; flex-direction: column; align-items: center; justify-content: center; }
+        .shop-box { background: #1a1a1a; padding: 20px; border-radius: 20px; border: 2px solid #ff9800; width: 320px; text-align: center; max-height: 85vh; overflow-y: auto; }
+        .shop-section { margin-top: 15px; padding-top: 10px; border-top: 1px solid #333; }
+        .section-title { font-size: 12px; color: #888; text-transform: uppercase; margin-bottom: 10px; }
+        .item-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .item-card { background: #252525; padding: 10px; border-radius: 10px; border: 1px solid #333; cursor: pointer; }
+        .item-card img { width: 40px; height: 40px; display: block; margin: 0 auto 5px; }
+        .item-card.selected { border-color: #00d2ff; background: #1e2e3e; }
+        .no-icon { width: 40px; height: 40px; margin: 0 auto 5px; background: #333; border-radius: 5px; display: flex; align-items: center; justify-content: center; font-size: 18px; color: gold; }
+    </style>
+</head>
+<body>
+
+    <div class="ui">
+        <div class="stat">🎯 Очки: <span id="score">0</span></div>
+        <div class="stat">💰 <span id="coins">0</span></div>
+        <div class="stat">Mult: x<span id="mult">1.0</span></div>
+    </div>
+
+    <div id="victory-bar"><div id="progress"></div></div>
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="mobile-controls">
+        <div id="l-btn" class="btn">◀</div>
+        <div id="r-btn" class="btn">▶</div>
+    </div>
+
+    <button id="shop-trigger" onclick="toggleShop(true)">МАГАЗИН</button>
+
+    <div id="shop-modal">
+        <div class="shop-box">
+            <h2 style="color:#ff9800; margin:0 0 10px 0;">МАГАЗИН</h2>
+            <div id="shop-balance" style="color: gold; margin-bottom:10px;">💰 0</div>
+
+            <div class="shop-section">
+                <div class="section-title">СКІНИ</div>
+                <div class="item-grid" id="skins-grid"></div>
+            </div>
+
+            <div class="shop-section">
+                <div class="section-title">ПРОКАЧКА</div>
+                <div class="item-grid" id="upgrades-grid"></div>
+            </div>
+
+            <button onclick="toggleShop(false)" style="margin-top:20px; width:100%; padding:12px; border-radius:10px; border:none; background:#444; color:white; font-weight:bold;">ЗАКРИТИ</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = 400; canvas.height = 600;
+
+        const assets = {};
+        const skinItems = [{id:'tralala', cost:0}, {id:'asasino', cost:50}, {id:'brbrpatapim', cost:100}, {id:'tralalela', cost:150}];
+        const powerItems = [
+            {id: 'superhat', cost: 1000, name: 'Вертоліт', desc: 'x2 Jump'},
+            {id: 'scoreup', cost: 500, name: 'Очки+', desc: '+50 Очок'}
+        ];
+        
+        skinItems.forEach(s => { assets[s.id] = new Image(); assets[s.id].src = s.id + '.png'; });
+        assets.superhat = new Image(); assets.superhat.src = 'vertolot.png';
+
+        // КЛЮЧИ СОХРАНЕНИЯ (Версия 7 для чистоты)
+        const SAVE_KEYS = { coins: 'dj_coins_v7', skin: 'dj_active_skin_v7', owned: 'dj_owned_v7' };
+
+        let score = 0, coins = parseFloat(localStorage.getItem(SAVE_KEYS.coins)) || 0;
+        let cMult = 1.0, activeSkin = localStorage.getItem(SAVE_KEYS.skin) || 'tralala';
+        let owned = JSON.parse(localStorage.getItem(SAVE_KEYS.owned)) || ['tralala'];
+        let gameActive = true, winScore = 200000;
+
+        const player = { x: 175, y: 400, w: 45, h: 45, vx: 0, vy: 0, speed: 8 };
+        let platforms = [], coinsItems = [], keys = { left: false, right: false };
+
+        function saveData() {
+            localStorage.setItem(SAVE_KEYS.coins, coins);
+            localStorage.setItem(SAVE_KEYS.skin, activeSkin);
+            localStorage.setItem(SAVE_KEYS.owned, JSON.stringify(owned));
+        }
+
+        function init() {
+            score = 0; cMult = 1.0;
+            keys.left = keys.right = false;
+            player.vx = player.vy = 0; player.x = 175; player.y = 400;
+            
+            platforms = [{x: 50, y: 550, w: 300, h: 15, type: 'normal', passed: true}];
+            coinsItems = [];
+            
+            let lastY = 550;
+            for (let i = 0; i < 8; i++) {
+                lastY -= (105 + Math.random() * 25); 
+                spawnPlat(lastY);
+            }
+            updateUI();
+        }
+
+        function spawnPlat(y) {
+            const r = Math.random();
+            const type = r < 0.2 ? 'moving' : (r < 0.4 ? 'broken' : 'normal');
+            const x = Math.random() * 310;
+            platforms.push({ x, y, w: 85, h: 16, type, dir: 2, passed: false });
+            if (Math.random() < 0.3) coinsItems.push({ x: x+35, y: y-25 });
+        }
+
+        window.onkeydown = e => handleKey(e.key.toLowerCase(), true);
+        window.onkeyup = e => handleKey(e.key.toLowerCase(), false);
+        const handleKey = (k, v) => {
+            if (k === 'a' || k === 'arrowleft' || k === 'ф') keys.left = v;
+            if (k === 'd' || k === 'arrowright' || k === 'в') keys.right = v;
+        };
+
+        const setupBtn = (id, k) => {
+            const b = document.getElementById(id);
+            b.ontouchstart = b.onmousedown = (e) => { e.preventDefault(); keys[k] = true; };
+            b.ontouchend = b.onmouseup = b.onmouseleave = () => keys[k] = false;
+        };
+        setupBtn('l-btn', 'left'); setupBtn('r-btn', 'right');
+
+        function update() {
+            if (!gameActive) return;
+            player.vx = keys.left ? -player.speed : (keys.right ? player.speed : 0);
+            player.vy += 0.45; player.x += player.vx; player.y += player.vy;
+
+            if (player.x > canvas.width) player.x = -player.w;
+            if (player.x < -player.w) player.x = canvas.width;
+
+            platforms.forEach((p, i) => {
+                if (p.type === 'moving') { p.x += p.dir; if (p.x > 315 || p.x < 0) p.dir *= -1; }
+                if (player.vy > 0 && player.y + player.h > p.y && player.y + player.h < p.y + 20 && player.x + player.w > p.x && player.x < p.x + p.w) {
+                    const jumpPower = (owned.includes('superhat') && activeSkin === 'superhat') ? -26 : -13;
+                    player.vy = jumpPower;
+                    if (!p.passed) { 
+                        score += owned.includes('scoreup') ? 100 : 50; 
+                        p.passed = true; updateUI(); 
+                    }
+                    if (p.type === 'broken') platforms.splice(i, 1);
+                }
+            });
+
+            coinsItems.forEach((c, i) => {
+                if (Math.abs(player.x + 22 - c.x) < 25 && Math.abs(player.y + 22 - c.y) < 25) {
+                    coins += cMult; cMult = parseFloat((cMult + 0.1).toFixed(1));
+                    coinsItems.splice(i, 1); updateUI();
+                }
+            });
+
+            if (player.y < 250) {
+                let d = 250 - player.y; player.y = 250;
+                platforms.forEach(p => p.y += d);
+                coinsItems.forEach(c => c.y += d);
+                const highest = Math.min(...platforms.map(p => p.y));
+                if (highest > -100) spawnPlat(highest - (105 + Math.random() * 25));
+            }
+            if (player.y > 650) gameOver();
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, 400, 600);
+            platforms.forEach(p => {
+                ctx.fillStyle = p.type === 'broken' ? '#e67e22' : (p.type === 'moving' ? '#f1c40f' : '#3498db');
+                ctx.fillRect(p.x, p.y, p.w, p.h);
+                if (p.type === 'broken') {
+                    ctx.strokeStyle = '#000'; ctx.beginPath(); ctx.moveTo(p.x+20, p.y); ctx.lineTo(p.x+35, p.y+15); ctx.stroke();
+                }
+            });
+            coinsItems.forEach(c => { ctx.fillStyle = '#ffd700'; ctx.beginPath(); ctx.arc(c.x, c.y, 8, 0, Math.PI*2); ctx.fill(); });
+            const sImg = assets[activeSkin];
+            if (sImg && sImg.complete) ctx.drawImage(sImg, player.x, player.y, player.w, player.h);
+            else { ctx.fillStyle = '#00ff88'; ctx.fillRect(player.x, player.y, player.w, player.h); }
+        }
+
+        function updateUI() {
+            document.getElementById('score').innerText = Math.floor(score);
+            document.getElementById('coins').innerText = coins.toFixed(1);
+            document.getElementById('mult').innerText = cMult.toFixed(1);
+            document.getElementById('progress').style.width = (score / winScore * 100) + "%";
+            document.getElementById('shop-balance').innerText = "💰 " + coins.toFixed(1);
+        }
+
+        function gameOver() {
+            gameActive = false; 
+            saveData(); // Сохраняем при смерти
+            alert("Кінець гри! Очки: " + score); 
+            init(); 
+            gameActive = true;
+        }
+
+        window.toggleShop = (show) => {
+            document.getElementById('shop-modal').style.display = show ? 'flex' : 'none';
+            gameActive = !show; if (show) renderShop();
+            if (!show) saveData(); // Сохраняем при закрытии магазина
+        };
+
+        function renderShop() {
+            const sGrid = document.getElementById('skins-grid'), uGrid = document.getElementById('upgrades-grid');
+            sGrid.innerHTML = skinItems.map(s => `
+                <div class="item-card ${activeSkin === s.id ? 'selected' : ''}" onclick="buy('${s.id}', ${s.cost})">
+                    <img src="${s.id}.png">
+                    <div style="font-size:10px;">${owned.includes(s.id) ? 'ОБРАТИ' : s.cost+'💰'}</div>
+                </div>
+            `).join('');
+            uGrid.innerHTML = powerItems.map(p => `
+                <div class="item-card ${activeSkin === p.id ? 'selected' : ''}" onclick="buy('${p.id}', ${p.cost})">
+                    ${p.id === 'superhat' ? '<img src="vertolot.png">' : '<div class="no-icon">✨</div>'}
+                    <div style="font-size:11px; font-weight:bold;">${p.name}</div>
+                    <div style="font-size:9px; color:#00ff88;">${owned.includes(p.id) ? 'КУПЛЕНО' : p.cost+'💰'}</div>
+                </div>
+            `).join('');
+        }
+
+        window.buy = (id, cost) => {
+            if (owned.includes(id)) { if(id !== 'scoreup') activeSkin = id; }
+            else if (coins >= cost) { coins -= cost; owned.push(id); if(id !== 'scoreup') activeSkin = id; }
+            saveData(); 
+            updateUI(); 
+            renderShop();
+        };
+
+        init();
+        (function loop() { update(); draw(); requestAnimationFrame(loop); })();
+    </script>
+</body>
+</html>
